@@ -6,7 +6,7 @@
 
 <p align="center"><b>The file manager for the MATE desktop</b><br>
 Personal fork of <a href="https://github.com/mate-desktop/caja">mate-desktop/caja</a>
-with two fixes and three added features.</p>
+with three fixes and three added features.</p>
 
 <p align="center">
   <a href="https://github.com/pasu11/caja/blob/fixes-1.29.1/COPYING"><img src="https://img.shields.io/badge/license-GPL--2.0--or--later-blue.svg" alt="License"></a>
@@ -19,7 +19,7 @@ small set of patches; upstream bugs should be reported
 
 | Branch | Base | Contents |
 | --- | --- | --- |
-| `fixes-1.29.1` (default) | upstream release tag `v1.29.1` | the 1.29.1 release + the two fixes and the three added features + these docs |
+| `fixes-1.29.1` (default) | upstream release tag `v1.29.1` | the 1.29.1 release + the three fixes and the three added features + these docs |
 | `master` | upstream `master` (`4de76eb`) | unmodified upstream clone; no local changes |
 
 The changes are independent of each other and can be dropped individually.
@@ -70,6 +70,25 @@ window's menu.
 ![Context menu](docs/screenshots/context-menu.png)
 
 **File:** `src/file-manager/fm-directory-view.c`
+
+### 3. Copying a directory splits its name at the first dot.
+
+Copying a folder next to itself named `mate-panel-1.29.2` produced
+`mate-panel-1 (copy).29.2` instead of `mate-panel-1.29.2 (copy)`.
+
+The duplicate-name code treated everything after the first dot as a file
+suffix, so a version number looked like an extension. Directories have no
+suffix, so the source type is now queried as well: only files split off a
+suffix, while directories keep their whole name and the copy tag is appended
+at the end. An existing tag still keeps what follows it
+(`foo (copy).txt` -> `foo (another copy).txt`), and tag recognition is
+unchanged (`(copy)`, `(another copy)`, `(13th copy)`).
+
+Files are unchanged: `foo.txt` -> `foo (copy).txt`, `a.tar.gz` ->
+`a (copy).tar.gz`. Self-check cases cover both the file and the directory
+path.
+
+**File:** `libcaja-private/caja-file-operations.c`
 
 ## Added feature
 
@@ -210,13 +229,17 @@ git format-patch v1.29.1..fixes-1.29.1   # individual patches
 
 The branch also carries a follow-up commit that moves the status-bar
 lower-bound marker behind the number, so it has one more commit than the
-three patches. The same three patches (with that follow-up folded in) are
+three branch patches. Those three patches (with that follow-up folded in) are
 attached to the
 [releases](https://github.com/pasu11/caja/releases) page.
 
-The real-location and paste-links features are not branch commits yet; they
-are carried as `caja-1.29.1-open-real-location.patch` and
-`caja-1.29.1-paste-links.patch`, which apply after the three patches above.
+The real-location, paste-links and copy-name changes are not branch commits
+yet; they are carried as `caja-1.29.1-open-real-location.patch`,
+`caja-1.29.1-paste-links.patch` and
+`caja-1.29.1-copy-name-directory.patch`, which apply after the three branch
+patches above. The copy-name patch only touches
+`libcaja-private/caja-file-operations.c`, so it also applies to the pristine
+1.29.1 tree.
 
 ## Upstream
 
