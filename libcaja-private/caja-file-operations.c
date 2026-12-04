@@ -564,21 +564,34 @@ static void
 parse_previous_duplicate_name (const char *name,
 			       char **name_base,
 			       const char **suffix,
-			       int *count)
+			       int *count,
+			       gboolean ignore_suffix)
 {
 	const char *tag;
 
 	g_assert (name[0] != '\0');
 
-	*suffix = strchr (name + 1, '.');
-	if (*suffix == NULL || (*suffix)[1] == '\0') {
-		/* no suffix */
+	if (ignore_suffix) {
+		/* Directories have no file suffix: "mate-panel-1.29.2" is a
+		 * complete name, not "mate-panel-1" plus ".29.2".  Keep the
+		 * copy tag at the end instead of moving it in front of the
+		 * first dot. */
 		*suffix = "";
+	} else {
+		*suffix = strchr (name + 1, '.');
+		if (*suffix == NULL || (*suffix)[1] == '\0') {
+			/* no suffix */
+			*suffix = "";
+		}
 	}
 
 	tag = strstr (name, COPY_DUPLICATE_TAG);
 	if (tag != NULL) {
-		if (tag > *suffix) {
+		if (ignore_suffix) {
+			/* Keep whatever follows the tag: "foo (copy).txt" names
+			 * a copy of "foo" with the suffix ".txt". */
+			*suffix = tag + strlen (COPY_DUPLICATE_TAG);
+		} else if (tag > *suffix) {
 			/* handle case "foo. (copy)" */
 			*suffix = "";
 		}
@@ -589,7 +602,9 @@ parse_previous_duplicate_name (const char *name,
 
 	tag = strstr (name, ANOTHER_COPY_DUPLICATE_TAG);
 	if (tag != NULL) {
-		if (tag > *suffix) {
+		if (ignore_suffix) {
+			*suffix = tag + strlen (ANOTHER_COPY_DUPLICATE_TAG);
+		} else if (tag > *suffix) {
 			/* handle case "foo. (another copy)" */
 			*suffix = "";
 		}
@@ -626,7 +641,12 @@ parse_previous_duplicate_name (const char *name,
 		/* Translators: opening parentheses to match the "th copy)" string */
 		tag = strstr (name, _(" ("));
 		if (tag != NULL) {
-			if (tag > *suffix) {
+			if (ignore_suffix) {
+				const char *close;
+
+				close = strchr (tag, ')');
+				*suffix = close != NULL ? close + 1 : "";
+			} else if (tag > *suffix) {
 				/* handle case "foo. (22nd copy)" */
 				*suffix = "";
 			}
@@ -756,14 +776,14 @@ make_next_duplicate_name (const char *base, const char *suffix, int count, int m
 }
 
 static char *
-get_duplicate_name (const char *name, int count_increment, int max_length)
+get_duplicate_name (const char *name, int count_increment, int max_length, gboolean ignore_suffix)
 {
 	char *result;
 	char *name_base;
 	const char *suffix;
 	int count;
 
-	parse_previous_duplicate_name (name, &name_base, &suffix, &count);
+	parse_previous_duplicate_name (name, &name_base, &suffix, &count, ignore_suffix);
 	result = make_next_duplicate_name (name_base, suffix, count + count_increment, max_length);
 
 	g_free (name_base);
@@ -3242,21 +3262,29 @@ get_unique_target_file (GFile *src,
 	char *new_name;
 	GFileInfo *info;
 	GFile *dest;
+	gboolean is_dir;
 	int max_length;
 
 	max_length = get_max_name_length (dest_dir);
 
 	dest = NULL;
+	is_dir = FALSE;
 	info = g_file_query_info (src,
-				  G_FILE_ATTRIBUTE_STANDARD_EDIT_NAME,
+				  G_FILE_ATTRIBUTE_STANDARD_EDIT_NAME ","
+				  G_FILE_ATTRIBUTE_STANDARD_TYPE,
 				  0, NULL, NULL);
 	if (info != NULL) {
 		const char *editname;
 
+		/* Directories have no file suffix, so the copy tag belongs at
+		 * the end of the name: "mate-panel-1.29.2 (copy)", not
+		 * "mate-panel-1 (copy).29.2". */
+		is_dir = g_file_info_get_file_type (info) == G_FILE_TYPE_DIRECTORY;
+
 		editname = g_file_info_get_attribute_string (info, G_FILE_ATTRIBUTE_STANDARD_EDIT_NAME);
 
 		if (editname != NULL) {
-			new_name = get_duplicate_name (editname, count, max_length);
+			new_name = get_duplicate_name (editname, count, max_length, is_dir);
 			make_file_name_valid_for_dest_fs (new_name, dest_fs_type);
 			dest = g_file_get_child_for_display_name (dest_dir, new_name, NULL);
 			g_free (new_name);
@@ -3271,7 +3299,7 @@ get_unique_target_file (GFile *src,
 		basename = g_file_get_basename (src);
 
 		if (g_utf8_validate (basename, -1, NULL)) {
-			new_name = get_duplicate_name (basename, count, max_length);
+			new_name = get_duplicate_name (basename, count, max_length, is_dir);
 			make_file_name_valid_for_dest_fs (new_name, dest_fs_type);
 			dest = g_file_get_child_for_display_name (dest_dir, new_name, NULL);
 			g_free (new_name);
@@ -6194,7 +6222,7 @@ create_job (GIOSchedulerJob *io_job,
 
 				g_free (filename2);
 			} else {
-				new_filename = get_duplicate_name (filename, count, max_length);
+				new_filename = get_duplicate_name (filename, count, max_length, FALSE);
 			}
 
 			if (make_file_name_valid_for_dest_fs (new_filename, dest_fs_type)) {
@@ -6225,7 +6253,7 @@ create_job (GIOSchedulerJob *io_job,
 					}
 				}
 			} else {
-				filename2 = get_duplicate_name (filename, count++, max_length);
+				filename2 = get_duplicate_name (filename, count++, max_length, FALSE);
 			}
 			make_file_name_valid_for_dest_fs (filename2, dest_fs_type);
 			if (filename_is_utf8) {
@@ -6773,47 +6801,64 @@ caja_self_check_file_operations (void)
 	setlocale (LC_MESSAGES, "C");
 
 	/* test the next duplicate name generator */
-	EEL_CHECK_STRING_RESULT (get_duplicate_name (" (copy)", 1, -1), " (another copy)");
-	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo", 1, -1), "foo (copy)");
-	EEL_CHECK_STRING_RESULT (get_duplicate_name (".bashrc", 1, -1), ".bashrc (copy)");
-	EEL_CHECK_STRING_RESULT (get_duplicate_name (".foo.txt", 1, -1), ".foo (copy).txt");
-	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo foo", 1, -1), "foo foo (copy)");
-	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo.txt", 1, -1), "foo (copy).txt");
-	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo foo.txt", 1, -1), "foo foo (copy).txt");
-	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo foo.txt txt", 1, -1), "foo foo (copy).txt txt");
-	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo...txt", 1, -1), "foo (copy)...txt");
-	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo...", 1, -1), "foo (copy)...");
-	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo. (copy)", 1, -1), "foo. (another copy)");
-	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (copy)", 1, -1), "foo (another copy)");
-	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (copy).txt", 1, -1), "foo (another copy).txt");
-	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (another copy)", 1, -1), "foo (3rd copy)");
-	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (another copy).txt", 1, -1), "foo (3rd copy).txt");
-	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo foo (another copy).txt", 1, -1), "foo foo (3rd copy).txt");
-	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (13th copy)", 1, -1), "foo (14th copy)");
-	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (13th copy).txt", 1, -1), "foo (14th copy).txt");
-	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (21st copy)", 1, -1), "foo (22nd copy)");
-	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (21st copy).txt", 1, -1), "foo (22nd copy).txt");
-	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (22nd copy)", 1, -1), "foo (23rd copy)");
-	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (22nd copy).txt", 1, -1), "foo (23rd copy).txt");
-	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (23rd copy)", 1, -1), "foo (24th copy)");
-	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (23rd copy).txt", 1, -1), "foo (24th copy).txt");
-	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (24th copy)", 1, -1), "foo (25th copy)");
-	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (24th copy).txt", 1, -1), "foo (25th copy).txt");
-	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo foo (24th copy)", 1, -1), "foo foo (25th copy)");
-	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo foo (24th copy).txt", 1, -1), "foo foo (25th copy).txt");
-	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo foo (100000000000000th copy).txt", 1, -1), "foo foo (copy).txt");
-	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (10th copy)", 1, -1), "foo (11th copy)");
-	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (10th copy).txt", 1, -1), "foo (11th copy).txt");
-	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (11th copy)", 1, -1), "foo (12th copy)");
-	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (11th copy).txt", 1, -1), "foo (12th copy).txt");
-	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (12th copy)", 1, -1), "foo (13th copy)");
-	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (12th copy).txt", 1, -1), "foo (13th copy).txt");
-	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (110th copy)", 1, -1), "foo (111th copy)");
-	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (110th copy).txt", 1, -1), "foo (111th copy).txt");
-	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (122nd copy)", 1, -1), "foo (123rd copy)");
-	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (122nd copy).txt", 1, -1), "foo (123rd copy).txt");
-	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (123rd copy)", 1, -1), "foo (124th copy)");
-	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (123rd copy).txt", 1, -1), "foo (124th copy).txt");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name (" (copy)", 1, -1, FALSE), " (another copy)");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo", 1, -1, FALSE), "foo (copy)");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name (".bashrc", 1, -1, FALSE), ".bashrc (copy)");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name (".foo.txt", 1, -1, FALSE), ".foo (copy).txt");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo foo", 1, -1, FALSE), "foo foo (copy)");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo.txt", 1, -1, FALSE), "foo (copy).txt");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo foo.txt", 1, -1, FALSE), "foo foo (copy).txt");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo foo.txt txt", 1, -1, FALSE), "foo foo (copy).txt txt");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo...txt", 1, -1, FALSE), "foo (copy)...txt");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo...", 1, -1, FALSE), "foo (copy)...");
+
+	/* Directories have no suffix: keep the whole name and append the tag. */
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("mate-panel-1.29.2", 1, -1, TRUE), "mate-panel-1.29.2 (copy)");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("mate-panel-1.29.2", 2, -1, TRUE), "mate-panel-1.29.2 (another copy)");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("mate-panel-1.29.2 (copy)", 1, -1, TRUE), "mate-panel-1.29.2 (another copy)");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("mate-panel-1.29.2(copy)", 1, -1, TRUE), "mate-panel-1.29.2(copy) (copy)");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("caja-1.29.1", 1, -1, TRUE), "caja-1.29.1 (copy)");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo.txt", 1, -1, TRUE), "foo.txt (copy)");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo...txt", 1, -1, TRUE), "foo...txt (copy)");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("mate-panel-1.29.2 (another copy)", 1, -1, TRUE), "mate-panel-1.29.2 (3rd copy)");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("mate-panel-1.29.2 (13th copy).tar", 1, -1, TRUE), "mate-panel-1.29.2 (14th copy).tar");
+	/* An existing tag keeps what follows it. */
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (copy).txt", 1, -1, TRUE), "foo (another copy).txt");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo. (copy)", 1, -1, TRUE), "foo. (another copy)");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (2nd copy).txt", 1, -1, TRUE), "foo (3rd copy).txt");
+	/* Files keep the old split-at-first-dot behaviour. */
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("mate-panel-1.29.2", 1, -1, FALSE), "mate-panel-1 (copy).29.2");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo. (copy)", 1, -1, FALSE), "foo. (another copy)");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (copy)", 1, -1, FALSE), "foo (another copy)");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (copy).txt", 1, -1, FALSE), "foo (another copy).txt");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (another copy)", 1, -1, FALSE), "foo (3rd copy)");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (another copy).txt", 1, -1, FALSE), "foo (3rd copy).txt");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo foo (another copy).txt", 1, -1, FALSE), "foo foo (3rd copy).txt");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (13th copy)", 1, -1, FALSE), "foo (14th copy)");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (13th copy).txt", 1, -1, FALSE), "foo (14th copy).txt");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (21st copy)", 1, -1, FALSE), "foo (22nd copy)");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (21st copy).txt", 1, -1, FALSE), "foo (22nd copy).txt");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (22nd copy)", 1, -1, FALSE), "foo (23rd copy)");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (22nd copy).txt", 1, -1, FALSE), "foo (23rd copy).txt");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (23rd copy)", 1, -1, FALSE), "foo (24th copy)");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (23rd copy).txt", 1, -1, FALSE), "foo (24th copy).txt");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (24th copy)", 1, -1, FALSE), "foo (25th copy)");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (24th copy).txt", 1, -1, FALSE), "foo (25th copy).txt");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo foo (24th copy)", 1, -1, FALSE), "foo foo (25th copy)");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo foo (24th copy).txt", 1, -1, FALSE), "foo foo (25th copy).txt");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo foo (100000000000000th copy).txt", 1, -1, FALSE), "foo foo (copy).txt");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (10th copy)", 1, -1, FALSE), "foo (11th copy)");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (10th copy).txt", 1, -1, FALSE), "foo (11th copy).txt");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (11th copy)", 1, -1, FALSE), "foo (12th copy)");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (11th copy).txt", 1, -1, FALSE), "foo (12th copy).txt");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (12th copy)", 1, -1, FALSE), "foo (13th copy)");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (12th copy).txt", 1, -1, FALSE), "foo (13th copy).txt");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (110th copy)", 1, -1, FALSE), "foo (111th copy)");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (110th copy).txt", 1, -1, FALSE), "foo (111th copy).txt");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (122nd copy)", 1, -1, FALSE), "foo (123rd copy)");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (122nd copy).txt", 1, -1, FALSE), "foo (123rd copy).txt");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (123rd copy)", 1, -1, FALSE), "foo (124th copy)");
+	EEL_CHECK_STRING_RESULT (get_duplicate_name ("foo (123rd copy).txt", 1, -1, FALSE), "foo (124th copy).txt");
 
 	setlocale (LC_MESSAGES, "");
 }
